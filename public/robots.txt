@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://stock-management-uur4.onrender.com/sitemap.xml
