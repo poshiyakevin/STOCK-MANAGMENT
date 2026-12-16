@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { apiUrl } from '../api';
+import { authFetch } from '../api';
 
 export default function CategoryManager({ categories, stockItems, onRefresh }) {
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -25,7 +25,7 @@ export default function CategoryManager({ categories, stockItems, onRefresh }) {
     setLoading(true);
 
     try {
-      const response = await fetch(apiUrl('/api/categories'), {
+      const response = await authFetch('/api/categories', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -54,7 +54,7 @@ export default function CategoryManager({ categories, stockItems, onRefresh }) {
     setLoading(true);
 
     try {
-      const response = await fetch(apiUrl(`/api/categories/${catId}`), {
+      const response = await authFetch(`/api/categories/${catId}`, {
         method: 'DELETE',
       });
 

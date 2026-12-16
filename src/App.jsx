@@ -5,7 +5,7 @@ import CategoryManager from './components/CategoryManager';
 import Reports from './components/Reports';
 import TransactionModal from './components/TransactionModal';
 import Login from './components/Login';
-import { apiUrl } from './api';
+import { authFetch } from './api';
 
 function App() {
   const [activeView, setActiveView] = useState('dashboard');
@@ -13,8 +13,9 @@ function App() {
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       const stored = localStorage.getItem('user');
-      return stored ? JSON.parse(stored) : null;
-    } catch (e) {
+      const parsed = stored ? JSON.parse(stored) : null;
+      return parsed && parsed.token ? parsed : null;
+    } catch {
       return null;
     }
   });
@@ -43,14 +44,33 @@ function App() {
 
   // Load database information on mount
   const handleLogin = (user) => {
+    setStockItems([]);
+    setCategories([]);
+    setTransactions([]);
+    setDailyReports([]);
+    setError(null);
+    setActiveView('dashboard');
     setCurrentUser(user);
     localStorage.setItem('user', JSON.stringify(user));
   };
 
   const handleLogout = () => {
     setCurrentUser(null);
+    setStockItems([]);
+    setCategories([]);
+    setTransactions([]);
+    setDailyReports([]);
+    setError(null);
+    setAdjustItem(null);
+    setActiveView('dashboard');
     localStorage.removeItem('user');
   };
+
+  useEffect(() => {
+    const onAuthExpired = () => handleLogout();
+    window.addEventListener('auth-expired', onAuthExpired);
+    return () => window.removeEventListener('auth-expired', onAuthExpired);
+  }, []);
 
   // Load database information on mount or when user changes
   useEffect(() => {
@@ -65,10 +85,10 @@ function App() {
     setError(null);
     try {
       const [stockRes, catRes, txRes, repRes] = await Promise.all([
-        fetch(apiUrl('/api/stock')),
-        fetch(apiUrl('/api/categories')),
-        fetch(apiUrl('/api/transactions')),
-        fetch(apiUrl('/api/reports'))
+        authFetch('/api/stock'),
+        authFetch('/api/categories'),
+        authFetch('/api/transactions'),
+        authFetch('/api/reports')
       ]);
 
       if (!stockRes.ok || !catRes.ok || !txRes.ok || !repRes.ok) {

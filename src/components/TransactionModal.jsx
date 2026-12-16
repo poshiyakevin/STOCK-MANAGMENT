@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { apiUrl } from '../api';
+import { authFetch } from '../api';
 
 export default function TransactionModal({ item, type, onClose, onSuccess }) {
   const [quantity, setQuantity] = useState('');
@@ -25,7 +25,7 @@ export default function TransactionModal({ item, type, onClose, onSuccess }) {
     setLoading(true);
 
     try {
-      const response = await fetch(apiUrl(`/api/stock/${item.id}/transaction`), {
+      const response = await authFetch(`/api/stock/${item.id}/transaction`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

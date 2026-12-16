@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiUrl } from '../api';
+import { authFetch } from '../api';
 
 export default function StockManager({ 
   stockItems, 
@@ -85,8 +85,8 @@ export default function StockManager({
     try {
       let response;
       const url = editItem 
-        ? apiUrl(`/api/stock/${editItem.id}`)
-        : apiUrl('/api/stock');
+        ? `/api/stock/${editItem.id}`
+        : '/api/stock';
       
       const method = editItem ? 'PUT' : 'POST';
 
@@ -104,7 +104,7 @@ export default function StockManager({
         payload.quantity = parseInt(quantity);
       }
 
-      response = await fetch(url, {
+      response = await authFetch(url, {
         method,
         headers: {
           'Content-Type': 'application/json',
@@ -133,7 +133,7 @@ export default function StockManager({
     setLoading(true);
 
     try {
-      const response = await fetch(apiUrl(`/api/stock/${itemId}`), {
+      const response = await authFetch(`/api/stock/${itemId}`, {
         method: 'DELETE',
       });
 

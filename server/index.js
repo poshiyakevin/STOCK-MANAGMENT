@@ -3,7 +3,16 @@ import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { dbRun, dbGet, dbAll, hashPassword, verifyPassword } from './database.js';
+import {
+  dbReady,
+  dbRun,
+  dbGet,
+  dbAll,
+  hashPassword,
+  verifyPassword,
+  createAuthToken,
+  verifyAuthToken
+} from './database.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,6 +22,38 @@ const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
+
+// Ensure database initialization/migration completes before handling API requests
+app.use('/api', async (req, res, next) => {
+  try {
+    await dbReady;
+    next();
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Database initialization failed' });
+  }
+});
+
+// Verify Bearer token and attach req.user
+async function authenticate(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const decoded = verifyAuthToken(token);
+
+  if (!decoded) {
+    return res.status(401).json({ error: 'Authentication required. Please log in again.' });
+  }
+
+  try {
+    const user = await dbGet('SELECT id, username, role FROM users WHERE id = ?', [decoded.id]);
+    if (!user) {
+      return res.status(401).json({ error: 'User account not found. Please log in again.' });
+    }
+    req.user = user;
+    next();
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+}
 
 // ==========================================
 // AUTHENTICATION ENDPOINTS
@@ -38,17 +79,22 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
-    res.json({
+    const userPayload = {
       id: user.id,
       username: user.username,
       role: user.role
+    };
+
+    res.json({
+      ...userPayload,
+      token: createAuthToken(userPayload)
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// User Registration (creates a standard staff account)
+// User Registration (creates a standard staff account with empty isolated data)
 app.post('/api/auth/register', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password || username.trim() === '' || password.trim() === '') {
@@ -75,10 +121,15 @@ app.post('/api/auth/register', async (req, res) => {
       [cleanUsername, hashedPassword, 'staff']
     );
 
-    res.status(201).json({
+    const userPayload = {
       id: result.id,
       username: cleanUsername,
       role: 'staff'
+    };
+
+    res.status(201).json({
+      ...userPayload,
+      token: createAuthToken(userPayload)
     });
   } catch (error) {
     if (error.message.includes('UNIQUE constraint failed')) {
@@ -90,28 +141,34 @@ app.post('/api/auth/register', async (req, res) => {
 });
 
 // ==========================================
-// CATEGORIES ENDPOINTS
+// CATEGORIES ENDPOINTS (PER-USER)
 // ==========================================
 
-// Get all categories
-app.get('/api/categories', async (req, res) => {
+// Get categories for the logged-in user
+app.get('/api/categories', authenticate, async (req, res) => {
   try {
-    const categories = await dbAll('SELECT * FROM categories ORDER BY name ASC');
+    const categories = await dbAll(
+      'SELECT * FROM categories WHERE user_id = ? ORDER BY name ASC',
+      [req.user.id]
+    );
     res.json(categories);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// Add a category
-app.post('/api/categories', async (req, res) => {
+// Add a category for the logged-in user
+app.post('/api/categories', authenticate, async (req, res) => {
   const { name } = req.body;
   if (!name || name.trim() === '') {
     return res.status(400).json({ error: 'Category name is required' });
   }
   try {
-    const result = await dbRun('INSERT INTO categories (name) VALUES (?)', [name.trim()]);
-    res.status(201).json({ id: result.id, name: name.trim() });
+    const result = await dbRun(
+      'INSERT INTO categories (user_id, name) VALUES (?, ?)',
+      [req.user.id, name.trim()]
+    );
+    res.status(201).json({ id: result.id, user_id: req.user.id, name: name.trim() });
   } catch (error) {
     if (error.message.includes('UNIQUE constraint failed')) {
       res.status(400).json({ error: 'Category already exists' });
@@ -121,8 +178,8 @@ app.post('/api/categories', async (req, res) => {
   }
 });
 
-// Delete a category
-app.delete('/api/categories/:id', async (req, res) => {
+// Delete a category belonging to the logged-in user
+app.delete('/api/categories/:id', authenticate, async (req, res) => {
   const { id } = req.params;
   const categoryId = parseInt(id);
 
@@ -131,9 +188,10 @@ app.delete('/api/categories/:id', async (req, res) => {
   }
 
   try {
-    // Delete the category directly. SQLite ON DELETE SET NULL triggers automatically
-    // to set category_id = NULL on any stock_items referencing this category.
-    const result = await dbRun('DELETE FROM categories WHERE id = ?', [categoryId]);
+    const result = await dbRun(
+      'DELETE FROM categories WHERE id = ? AND user_id = ?',
+      [categoryId, req.user.id]
+    );
     if (result.changes === 0) {
       return res.status(404).json({ error: 'Category not found' });
     }
@@ -143,28 +201,35 @@ app.delete('/api/categories/:id', async (req, res) => {
   }
 });
 
-
 // ==========================================
-// STOCK ITEMS ENDPOINTS
+// STOCK ITEMS ENDPOINTS (PER-USER)
 // ==========================================
 
-// Get all stock items with category name
-app.get('/api/stock', async (req, res) => {
+// Verify that a category_id belongs to the current user when provided
+async function resolveOwnedCategoryId(categoryId, userId) {
+  if (!categoryId) return null;
+  const cat = await dbGet('SELECT id FROM categories WHERE id = ? AND user_id = ?', [categoryId, userId]);
+  return cat ? cat.id : undefined;
+}
+
+// Get all stock items with category name for the logged-in user
+app.get('/api/stock', authenticate, async (req, res) => {
   try {
     const stock = await dbAll(`
       SELECT s.*, c.name as category_name 
       FROM stock_items s 
-      LEFT JOIN categories c ON s.category_id = c.id
+      LEFT JOIN categories c ON s.category_id = c.id AND c.user_id = s.user_id
+      WHERE s.user_id = ?
       ORDER BY s.name ASC
-    `);
+    `, [req.user.id]);
     res.json(stock);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// Add new stock item
-app.post('/api/stock', async (req, res) => {
+// Add new stock item for the logged-in user
+app.post('/api/stock', authenticate, async (req, res) => {
   const { name, sku, category_id, quantity, min_stock, price } = req.body;
 
   if (!name || name.trim() === '') {
@@ -176,13 +241,19 @@ app.post('/api/stock', async (req, res) => {
   const itemPrice = price !== undefined ? parseFloat(price) : 0.0;
 
   try {
+    const ownedCategoryId = await resolveOwnedCategoryId(category_id, req.user.id);
+    if (ownedCategoryId === undefined) {
+      return res.status(400).json({ error: 'Selected category not found' });
+    }
+
     const result = await dbRun(`
-      INSERT INTO stock_items (name, sku, category_id, quantity, min_stock, price)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO stock_items (user_id, name, sku, category_id, quantity, min_stock, price)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `, [
+      req.user.id,
       name.trim(),
       sku ? sku.trim() : null,
-      category_id || null,
+      ownedCategoryId,
       initialQty,
       alertLimit,
       itemPrice
@@ -191,17 +262,17 @@ app.post('/api/stock', async (req, res) => {
     // Record initial stock transaction if initial stock > 0
     if (initialQty > 0) {
       await dbRun(`
-        INSERT INTO transactions (item_id, type, quantity, remaining_qty, notes)
-        VALUES (?, 'plus', ?, ?, 'Initial stock setup')
-      `, [result.id, initialQty, initialQty]);
+        INSERT INTO transactions (user_id, item_id, type, quantity, remaining_qty, notes)
+        VALUES (?, ?, 'plus', ?, ?, 'Initial stock setup')
+      `, [req.user.id, result.id, initialQty, initialQty]);
     }
 
     const newItem = await dbGet(`
       SELECT s.*, c.name as category_name 
       FROM stock_items s 
-      LEFT JOIN categories c ON s.category_id = c.id
-      WHERE s.id = ?
-    `, [result.id]);
+      LEFT JOIN categories c ON s.category_id = c.id AND c.user_id = s.user_id
+      WHERE s.id = ? AND s.user_id = ?
+    `, [result.id, req.user.id]);
 
     res.status(201).json(newItem);
   } catch (error) {
@@ -213,8 +284,8 @@ app.post('/api/stock', async (req, res) => {
   }
 });
 
-// Edit general details of a stock item
-app.put('/api/stock/:id', async (req, res) => {
+// Edit general details of a stock item belonging to the logged-in user
+app.put('/api/stock/:id', authenticate, async (req, res) => {
   const { id } = req.params;
   const { name, sku, category_id, min_stock, price } = req.body;
 
@@ -223,29 +294,35 @@ app.put('/api/stock/:id', async (req, res) => {
   }
 
   try {
-    await dbRun(`
+    const ownedCategoryId = await resolveOwnedCategoryId(category_id, req.user.id);
+    if (ownedCategoryId === undefined) {
+      return res.status(400).json({ error: 'Selected category not found' });
+    }
+
+    const result = await dbRun(`
       UPDATE stock_items 
       SET name = ?, sku = ?, category_id = ?, min_stock = ?, price = ?
-      WHERE id = ?
+      WHERE id = ? AND user_id = ?
     `, [
       name.trim(),
       sku ? sku.trim() : null,
-      category_id || null,
+      ownedCategoryId,
       min_stock !== undefined ? parseInt(min_stock) : 5,
       price !== undefined ? parseFloat(price) : 0.0,
-      id
+      id,
+      req.user.id
     ]);
+
+    if (result.changes === 0) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
 
     const updatedItem = await dbGet(`
       SELECT s.*, c.name as category_name 
       FROM stock_items s 
-      LEFT JOIN categories c ON s.category_id = c.id
-      WHERE s.id = ?
-    `, [id]);
-
-    if (!updatedItem) {
-      return res.status(404).json({ error: 'Item not found' });
-    }
+      LEFT JOIN categories c ON s.category_id = c.id AND c.user_id = s.user_id
+      WHERE s.id = ? AND s.user_id = ?
+    `, [id, req.user.id]);
 
     res.json(updatedItem);
   } catch (error) {
@@ -257,11 +334,14 @@ app.put('/api/stock/:id', async (req, res) => {
   }
 });
 
-// Delete stock item
-app.delete('/api/stock/:id', async (req, res) => {
+// Delete stock item belonging to the logged-in user
+app.delete('/api/stock/:id', authenticate, async (req, res) => {
   const { id } = req.params;
   try {
-    const result = await dbRun('DELETE FROM stock_items WHERE id = ?', [id]);
+    const result = await dbRun(
+      'DELETE FROM stock_items WHERE id = ? AND user_id = ?',
+      [id, req.user.id]
+    );
     if (result.changes === 0) {
       return res.status(404).json({ error: 'Item not found' });
     }
@@ -271,8 +351,8 @@ app.delete('/api/stock/:id', async (req, res) => {
   }
 });
 
-// Post a stock transaction (+ or - stock)
-app.post('/api/stock/:id/transaction', async (req, res) => {
+// Post a stock transaction (+ or - stock) for an item belonging to the logged-in user
+app.post('/api/stock/:id/transaction', authenticate, async (req, res) => {
   const { id } = req.params;
   const { type, quantity, notes } = req.body;
 
@@ -286,8 +366,10 @@ app.post('/api/stock/:id/transaction', async (req, res) => {
   }
 
   try {
-    // Get item current state
-    const item = await dbGet('SELECT * FROM stock_items WHERE id = ?', [id]);
+    const item = await dbGet(
+      'SELECT * FROM stock_items WHERE id = ? AND user_id = ?',
+      [id, req.user.id]
+    );
     if (!item) {
       return res.status(404).json({ error: 'Stock item not found' });
     }
@@ -304,14 +386,17 @@ app.post('/api/stock/:id/transaction', async (req, res) => {
       newQuantity -= qty;
     }
 
-    // Atomic updates: Write to stock table, and insert transaction record.
     await dbRun('BEGIN TRANSACTION');
     try {
-      await dbRun('UPDATE stock_items SET quantity = ? WHERE id = ?', [newQuantity, id]);
+      await dbRun(
+        'UPDATE stock_items SET quantity = ? WHERE id = ? AND user_id = ?',
+        [newQuantity, id, req.user.id]
+      );
       await dbRun(`
-        INSERT INTO transactions (item_id, type, quantity, remaining_qty, notes)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO transactions (user_id, item_id, type, quantity, remaining_qty, notes)
+        VALUES (?, ?, ?, ?, ?, ?)
       `, [
+        req.user.id,
         id,
         type,
         qty,
@@ -328,9 +413,9 @@ app.post('/api/stock/:id/transaction', async (req, res) => {
     const updatedItem = await dbGet(`
       SELECT s.*, c.name as category_name 
       FROM stock_items s 
-      LEFT JOIN categories c ON s.category_id = c.id
-      WHERE s.id = ?
-    `, [id]);
+      LEFT JOIN categories c ON s.category_id = c.id AND c.user_id = s.user_id
+      WHERE s.id = ? AND s.user_id = ?
+    `, [id, req.user.id]);
 
     res.json({
       message: 'Transaction successfully processed',
@@ -341,31 +426,30 @@ app.post('/api/stock/:id/transaction', async (req, res) => {
   }
 });
 
-
 // ==========================================
-// REPORTS & TRANSACTIONS ENDPOINTS
+// REPORTS & TRANSACTIONS ENDPOINTS (PER-USER)
 // ==========================================
 
-// Get list of all transactions
-app.get('/api/transactions', async (req, res) => {
+// Get list of all transactions for the logged-in user
+app.get('/api/transactions', authenticate, async (req, res) => {
   try {
     const transactions = await dbAll(`
       SELECT t.*, s.name as item_name, s.sku, c.name as category_name
       FROM transactions t
-      JOIN stock_items s ON t.item_id = s.id
-      LEFT JOIN categories c ON s.category_id = c.id
+      JOIN stock_items s ON t.item_id = s.id AND s.user_id = t.user_id
+      LEFT JOIN categories c ON s.category_id = c.id AND c.user_id = t.user_id
+      WHERE t.user_id = ?
       ORDER BY t.created_at DESC
-    `);
+    `, [req.user.id]);
     res.json(transactions);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// Get day-to-day transaction reports
-app.get('/api/reports', async (req, res) => {
+// Get day-to-day transaction reports for the logged-in user
+app.get('/api/reports', authenticate, async (req, res) => {
   try {
-    // Return summary of transactions grouped by date
     const reports = await dbAll(`
       SELECT 
         date(t.created_at) as date,
@@ -373,9 +457,10 @@ app.get('/api/reports', async (req, res) => {
         SUM(CASE WHEN t.type = 'plus' THEN t.quantity ELSE 0 END) as total_added,
         SUM(CASE WHEN t.type = 'minus' THEN t.quantity ELSE 0 END) as total_removed
       FROM transactions t
+      WHERE t.user_id = ?
       GROUP BY date(t.created_at)
       ORDER BY date DESC
-    `);
+    `, [req.user.id]);
     res.json(reports);
   } catch (error) {
     res.status(500).json({ error: error.message });
