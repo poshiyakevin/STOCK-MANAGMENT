@@ -140,6 +140,32 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
+// Permanently delete the currently authenticated user's account and all their data
+app.delete('/api/auth/account', authenticate, async (req, res) => {
+  try {
+    await dbRun('BEGIN TRANSACTION');
+    try {
+      await dbRun('DELETE FROM transactions WHERE user_id = ?', [req.user.id]);
+      await dbRun('DELETE FROM stock_items WHERE user_id = ?', [req.user.id]);
+      await dbRun('DELETE FROM categories WHERE user_id = ?', [req.user.id]);
+      const result = await dbRun('DELETE FROM users WHERE id = ?', [req.user.id]);
+
+      if (result.changes === 0) {
+        await dbRun('ROLLBACK');
+        return res.status(404).json({ error: 'User account not found' });
+      }
+
+      await dbRun('COMMIT');
+      res.json({ message: 'Account permanently deleted' });
+    } catch (txError) {
+      await dbRun('ROLLBACK');
+      throw txError;
+    }
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ==========================================
 // CATEGORIES ENDPOINTS (PER-USER)
 // ==========================================

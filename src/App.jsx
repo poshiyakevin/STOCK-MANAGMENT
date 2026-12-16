@@ -36,6 +36,12 @@ function App() {
   const [adjustItem, setAdjustItem] = useState(null);
   const [adjustType, setAdjustType] = useState('plus'); // 'plus' or 'minus'
 
+  // Logout / Delete Account Modal state
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState(null);
+
   // Sync theme attribute with state
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -62,8 +68,36 @@ function App() {
     setDailyReports([]);
     setError(null);
     setAdjustItem(null);
+    setShowLogoutModal(false);
+    setConfirmDeleteAccount(false);
+    setDeletingAccount(false);
+    setDeleteAccountError(null);
     setActiveView('dashboard');
     localStorage.removeItem('user');
+  };
+
+  const handleOpenLogoutModal = () => {
+    setConfirmDeleteAccount(false);
+    setDeleteAccountError(null);
+    setShowLogoutModal(true);
+  };
+
+  const handlePermanentDeleteAccount = async () => {
+    setDeletingAccount(true);
+    setDeleteAccountError(null);
+    try {
+      const response = await authFetch('/api/auth/account', {
+        method: 'DELETE',
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to delete account');
+      }
+      handleLogout();
+    } catch (err) {
+      setDeleteAccountError(err.message);
+      setDeletingAccount(false);
+    }
   };
 
   useEffect(() => {
@@ -304,7 +338,7 @@ function App() {
                 </div>
               </div>
 
-              <button className="logout-btn" onClick={handleLogout} style={{ marginBottom: '12px' }}>
+              <button className="logout-btn" onClick={handleOpenLogoutModal} style={{ marginBottom: '12px' }}>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
                   <polyline points="16 17 21 12 16 7"></polyline>
@@ -348,6 +382,111 @@ function App() {
           onClose={() => setAdjustItem(null)}
           onSuccess={handleTransactionSuccess}
         />
+      )}
+
+      {/* Logout & Permanent Delete Account Modal */}
+      {showLogoutModal && (
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (!deletingAccount) setShowLogoutModal(false);
+          }}
+        >
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
+            <div className="modal-header">
+              <h2>Account Options</h2>
+              <button
+                className="modal-close-btn"
+                onClick={() => setShowLogoutModal(false)}
+                disabled={deletingAccount}
+                aria-label="Close modal"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+
+            <div className="modal-body">
+              {deleteAccountError && (
+                <div className="alert-box danger" style={{ marginBottom: '16px' }}>
+                  <div className="alert-message">
+                    <h4>Error</h4>
+                    <p>{deleteAccountError}</p>
+                  </div>
+                </div>
+              )}
+
+              {!confirmDeleteAccount ? (
+                <p style={{ color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '8px' }}>
+                  Signed in as <strong>{currentUser.username}</strong>. Do you want to log out or permanently delete your account?
+                </p>
+              ) : (
+                <div className="alert-box danger" style={{ marginBottom: '4px' }}>
+                  <div className="alert-message">
+                    <h4>Permanent Account Delete</h4>
+                    <p>
+                      This will permanently delete <strong>{currentUser.username}</strong> and all your stock items, categories, and transaction history. This cannot be undone.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="modal-footer" style={{ flexWrap: 'wrap', gap: '10px', justifyContent: 'space-between' }}>
+              {!confirmDeleteAccount ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => setConfirmDeleteAccount(true)}
+                    disabled={deletingAccount}
+                  >
+                    Permanent Delete Account
+                  </button>
+                  <div style={{ display: 'flex', gap: '10px' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setShowLogoutModal(false)}
+                      disabled={deletingAccount}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleLogout}
+                      disabled={deletingAccount}
+                    >
+                      Logout
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setConfirmDeleteAccount(false)}
+                    disabled={deletingAccount}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={handlePermanentDeleteAccount}
+                    disabled={deletingAccount}
+                  >
+                    {deletingAccount ? 'Deleting...' : 'Yes, Delete Permanently'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
