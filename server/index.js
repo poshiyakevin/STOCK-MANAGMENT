@@ -48,6 +48,47 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+// User Registration (creates a standard staff account)
+app.post('/api/auth/register', async (req, res) => {
+  const { username, password } = req.body;
+  if (!username || !password || username.trim() === '' || password.trim() === '') {
+    return res.status(400).json({ error: 'Username and password are required' });
+  }
+
+  const cleanUsername = username.trim().toLowerCase();
+  if (cleanUsername.length < 3) {
+    return res.status(400).json({ error: 'Username must be at least 3 characters' });
+  }
+  if (password.length < 4) {
+    return res.status(400).json({ error: 'Password must be at least 4 characters' });
+  }
+
+  try {
+    const existingUser = await dbGet('SELECT id FROM users WHERE username = ?', [cleanUsername]);
+    if (existingUser) {
+      return res.status(400).json({ error: 'Username is already taken' });
+    }
+
+    const hashedPassword = hashPassword(password);
+    const result = await dbRun(
+      'INSERT INTO users (username, password, role) VALUES (?, ?, ?)',
+      [cleanUsername, hashedPassword, 'staff']
+    );
+
+    res.status(201).json({
+      id: result.id,
+      username: cleanUsername,
+      role: 'staff'
+    });
+  } catch (error) {
+    if (error.message.includes('UNIQUE constraint failed')) {
+      res.status(400).json({ error: 'Username is already taken' });
+    } else {
+      res.status(500).json({ error: error.message });
+    }
+  }
+});
+
 // ==========================================
 // CATEGORIES ENDPOINTS
 // ==========================================
